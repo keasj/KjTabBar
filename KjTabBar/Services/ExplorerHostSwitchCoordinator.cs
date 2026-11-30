@@ -11,6 +11,7 @@ namespace KjTabBar.Services
     {
         internal Func<IntPtr> GetForegroundWindow { get; set; } = NativeMethods.GetForegroundWindow;
         internal Action<IntPtr> ActivateExplorer { get; set; } = NativeMethods.ForceSetForegroundWindow;
+        internal Action<IntPtr> HideExplorer { get; set; } = hwnd => NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
         internal bool? CurrentHostIsControlPanel { get; private set; }
         private const int NewHostPollingAttempts = 80;
         internal TimeSpan NewHostWaitTimeout { get; set; } = TimeSpan.FromSeconds(8);
@@ -26,6 +27,8 @@ namespace KjTabBar.Services
 
         private bool CanApplyOperation() => _isOperationCurrent == null || _isOperationCurrent();
         private IntPtr _pendingRevealExplorerHwnd;
+        private IntPtr _pendingHideExplorerHwnd;
+        private IntPtr _explorerShownBehindSource;
         private bool _pendingRevealHasOriginalRect;
         private NativeMethods.RECT _pendingRevealOriginalRect;
         private readonly IExplorerService _explorerService;
@@ -274,8 +277,9 @@ namespace KjTabBar.Services
                 _windowTracking.TransferRestorePlacement(currentExplorerHwnd, parkedExplorerHwnd);
                 _windowTracking.ClearParkedExplorerOrigin(currentExplorerHwnd);
                 _windowTracking.RememberParkedExplorerOrigin(parkedExplorerHwnd, currentExplorerHwnd);
-                NativeMethods.ShowWindow(currentExplorerHwnd, NativeMethods.SW_HIDE);
+                _pendingHideExplorerHwnd = currentExplorerHwnd;
                 _pendingRevealExplorerHwnd = parkedExplorerHwnd;
+                PrepareBehindControlPanel(currentExplorerHwnd, parkedExplorerHwnd);
                 if (currentExplorerRect.HasValue &&
                     NativeMethods.IsUsableWindowRestoreRect(currentExplorerRect.Value))
                 {
@@ -420,8 +424,9 @@ namespace KjTabBar.Services
                 _windowTracking.StageRestorePlacement(newExplorerHwnd, currentPlacement);
                 _windowTracking.TransferRestorePlacement(currentExplorerHwnd, newExplorerHwnd);
                 _windowTracking.RememberParkedExplorerOrigin(newExplorerHwnd, currentExplorerHwnd);
-                NativeMethods.ShowWindow(currentExplorerHwnd, NativeMethods.SW_HIDE);
+                _pendingHideExplorerHwnd = currentExplorerHwnd;
                 _pendingRevealExplorerHwnd = newExplorerHwnd;
+                PrepareBehindControlPanel(currentExplorerHwnd, newExplorerHwnd);
                 if (currentExplorerRect.HasValue &&
                     NativeMethods.IsUsableWindowRestoreRect(currentExplorerRect.Value))
                 {
@@ -516,6 +521,51 @@ namespace KjTabBar.Services
                 }
             }
         }
+        private void PrepareBehindControlPanel(IntPtr source, IntPtr destination)
+        {
+            _explorerShownBehindSource = IntPtr.Zero;
+            if (!_preparedOriginalIsControlPanel || CurrentHostIsControlPanel != false ||
+                !NativeMethods.IsWindowVisible(source)) return;
+
+            NativeMethods.RECT sourceRect, destinationRect;
+            if (!NativeMethods.GetWindowRect(source, out sourceRect) ||
+                !NativeMethods.GetWindowRect(destination, out destinationRect) ||
+                !NativeMethods.IsUsableWindowRestoreRect(sourceRect) ||
+                sourceRect.Left != destinationRect.Left || sourceRect.Top != destinationRect.Top ||
+                sourceRect.Right != destinationRect.Right || sourceRect.Bottom != destinationRect.Bottom) return;
+
+            // Let Explorer prepare its visible folder view while the Control Panel still covers it.
+            if (NativeMethods.SetWindowPos(destination, source, 0, 0, 0, 0, NativeMethods.SWP_SHOWWINDOW |
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE))
+                _explorerShownBehindSource = destination;
+        }
+
+        private void CoverSourceBeforeHide(IntPtr source, IntPtr destination)
+        {
+            if (_explorerShownBehindSource != destination) return;
+            _explorerShownBehindSource = IntPtr.Zero;
+            if (!NativeMethods.IsWindowVisible(source) || !NativeMethods.IsWindowVisible(destination)) return;
+
+            IntPtr foreground = GetForegroundWindow();
+            if (foreground != source && foreground != destination)
+            {
+                // Clicking the tab makes our tab bar the foreground window.
+                uint foregroundProcessId;
+                NativeMethods.GetWindowThreadProcessId(foreground, out foregroundProcessId);
+                using (System.Diagnostics.Process self = System.Diagnostics.Process.GetCurrentProcess())
+                {
+                    if (foregroundProcessId != self.Id) return;
+                }
+            }
+
+            IntPtr previous = NativeMethods.GetWindow(source, NativeMethods.GW_HWNDPREV);
+            if (previous != destination && !NativeMethods.SetWindowPos(destination, previous, 0, 0, 0, 0,
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE)) return;
+
+            // Give DWM a composition pass with the destination above the source before hiding the source.
+            NativeMethods.DwmFlush();
+        }
+
         private void AlignHostBeforeRebind(IntPtr explorerHwnd, NativeMethods.RECT? rect)
         {
             // Rebinding immediately updates the tab bar from the host's current coordinates.
@@ -575,7 +625,7 @@ namespace KjTabBar.Services
                 _windowTracking.TransferRestorePlacement(failedHost, original);
                 _windowTracking.ClearParkedExplorerOrigin(failedHost);
                 _windowTracking.RememberParkedExplorerOrigin(original, failedHost);
-                NativeMethods.ShowWindow(failedHost, NativeMethods.SW_HIDE);
+                _pendingHideExplorerHwnd = failedHost;
                 _pendingRevealExplorerHwnd = original;
                 _pendingRevealHasOriginalRect = hasRect;
                 _pendingRevealOriginalRect = rect;
@@ -614,6 +664,8 @@ namespace KjTabBar.Services
                 return;
             }
 
+            IntPtr pendingHideExplorerHwnd = _pendingHideExplorerHwnd;
+            _pendingHideExplorerHwnd = IntPtr.Zero;
             IntPtr pendingRevealExplorerHwnd = _pendingRevealExplorerHwnd;
             _pendingRevealExplorerHwnd = IntPtr.Zero;
             bool pendingRevealHasOriginalRect = _pendingRevealHasOriginalRect;
@@ -639,8 +691,14 @@ namespace KjTabBar.Services
                 // Transfer the foreground only while it still belongs to this host switch.
                 IntPtr foreground = GetForegroundWindow();
                 if (foreground != IntPtr.Zero &&
-                    (foreground == _preparedOriginalHwnd || foreground == pendingRevealExplorerHwnd))
+                    (foreground == pendingHideExplorerHwnd || foreground == pendingRevealExplorerHwnd))
                     ActivateExplorer(pendingRevealExplorerHwnd);
+                // Keep the source visible until the destination is shown and foreground transfer is complete.
+                if (pendingHideExplorerHwnd != IntPtr.Zero)
+                {
+                    CoverSourceBeforeHide(pendingHideExplorerHwnd, pendingRevealExplorerHwnd);
+                    HideExplorer(pendingHideExplorerHwnd);
+                }
                 AppLogger.LogDiagnosticPlacement("Reveal.After", pendingRevealExplorerHwnd);
             }
         }

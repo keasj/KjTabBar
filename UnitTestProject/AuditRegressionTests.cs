@@ -123,6 +123,82 @@ namespace UnitTestProject
         }
 
         [TestMethod]
+        public void ForcedSaveDistinguishesEmbeddedPathSeparatorFromTwoTabs()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "KjtbStateKey-" + Guid.NewGuid().ToString("N"));
+            string mirror = Path.Combine(directory, "tabs.txt");
+            string[] separate = { @"C:\Active", @"C:\B", @"C:\C" };
+            try
+            {
+                TabPersistenceService store = new TabPersistenceService(mirror);
+                using (TabBarViewModel vm = new TabBarViewModel(IntPtr.Zero, new MockUserSettings(), new MockExplorerService(), separate[0]))
+                {
+                    vm.RestoreTabs(new[] { separate[0], @"C:\B|C:\C" }, separate[0], 0);
+                    store.SaveTabsIfChanged(vm, true);
+                    vm.RestoreTabs(separate, separate[0], 0);
+                    store.SaveTabsIfChanged(vm, true);
+                    CollectionAssert.AreEqual(separate, ProtectedTextStorage.LoadLines(mirror));
+                    Assert.IsTrue(new TabPersistenceService(mirror).LoadTabsTo(vm));
+                    Assert.AreEqual(3, vm.Tabs.Count);
+                    Assert.AreEqual(separate[2], vm.Tabs[2].Path);
+                }
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        }
+
+        [TestMethod]
+        public void RestoreKeepsSelectedDuplicateWhenEarlierEntryIsSkipped()
+        {
+            using (TabBarViewModel vm = new TabBarViewModel(IntPtr.Zero, new MockUserSettings(), new MockExplorerService(), @"C:\Initial"))
+            {
+                string twin = @"C:\Twin";
+                vm.RestoreTabs(new[] { Guid.NewGuid().ToString("N"), twin, twin }, twin, 2);
+                Assert.AreEqual(2, vm.Tabs.Count);
+                Assert.AreSame(vm.Tabs[1], vm.ActiveTab);
+            }
+        }
+
+        [TestMethod]
+        public void ForcedSaveAfterMirrorFailureRestoresPreviousSelection()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "KjtbMirror-" + Guid.NewGuid().ToString("N"));
+            string mirror = Path.Combine(directory, "tabs.txt");
+            TabPersistenceService store = new TabPersistenceService(mirror);
+            try
+            {
+                using (TabBarViewModel vm = new TabBarViewModel(IntPtr.Zero, new MockUserSettings(), new MockExplorerService(), @"C:\Before"))
+                {
+                    store.SaveTabsIfChanged(vm, true);
+                    using (FileStream locked = File.Open(mirror, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        vm.ActiveTab.Path = @"C:\After";
+                        store.SaveTabsIfChanged(vm, true);
+                    }
+                    Assert.AreEqual(@"C:\After", ProtectedTextStorage.LoadLines(store.GetSnapshotFilePathInstance())[4]);
+                    vm.ActiveTab.Path = @"C:\Before";
+                    store.SaveTabsIfChanged(vm, true);
+                    using (TabBarViewModel restored = new TabBarViewModel(IntPtr.Zero, new MockUserSettings(), new MockExplorerService(), @"C:\Initial"))
+                    {
+                        Assert.IsTrue(new TabPersistenceService(mirror).LoadTabsTo(restored));
+                        Assert.AreEqual(vm.ActiveTab.Path, restored.ActiveTab.Path);
+                        CollectionAssert.AreEqual(new[] { vm.ActiveTab.Path }, ProtectedTextStorage.LoadLines(mirror));
+                    }
+                }
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        }
+
+        [TestMethod]
+        public void InvalidWinEventRangeReturnsNoRegistration()
+        {
+            using (WinEventHookRegistration hook = new AppRuntimeCoordinator().TryRegisterWinEventHook(
+                "invalid range", 2, 1, delegate { }, "Invalid event range."))
+            {
+                Assert.IsNull(hook);
+            }
+        }
+
+        [TestMethod]
         public async Task BackgroundSave_RetriesIdenticalStateAfterFailure()
         {
             string directory = Path.Combine(Path.GetTempPath(), "KjtbRetry-" + Guid.NewGuid().ToString("N"));

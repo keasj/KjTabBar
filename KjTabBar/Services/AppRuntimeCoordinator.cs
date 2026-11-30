@@ -66,8 +66,10 @@ namespace KjTabBar.Services
             try
             {
                 WinEventHookRegistration hook = new WinEventHookRegistration(name);
-                hook.Register(eventMin, eventMax, callback);
-                return hook;
+                if (hook.TryRegister(eventMin, eventMax, callback)) return hook;
+                hook.Dispose();
+                AppLogger.LogError("App", failureMessage, null);
+                return null;
             }
             catch (Exception ex)
             {

@@ -17,7 +17,12 @@ namespace KjTabBar.Helpers
         internal const int MaxPendingLogEntries = 256;
         internal const int MaxPendingLogEntryChars = 8192;
         private static readonly Dictionary<string, DateTime> ThrottledLogTimes = new Dictionary<string, DateTime>(StringComparer.Ordinal);
-        private static readonly Regex WindowsPathRegex = new Regex("(?i)(?:[a-z]:\\\\|\\\\\\\\)[^\\r\\n\\\"'<>|]+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private const string WindowsPathRoot = @"(?:[a-z]:\\|\\\\)";
+        private const string WindowsPathBody = @"[^\r\n""<>|]+";
+        // In quoted diagnostics keep the closing quote; an apostrophe is legal inside a path.
+        private static readonly Regex WindowsPathRegex = new Regex(
+            "(?<=')" + WindowsPathRoot + WindowsPathBody + @"(?='(?:[\s.,;:!?)]|$))|" + WindowsPathRoot + WindowsPathBody,
+            RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex SidRegex = new Regex(@"\bS-\d-(?:\d+-){1,14}\d+\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private sealed class PendingLogEntry
         {

@@ -12,6 +12,24 @@ namespace UnitTestProject
     public class TabListFileTests
     {
         [TestMethod]
+        public async Task SlowImportCannotReplaceNewerTabList()
+        {
+            using (TabBarViewModel vm = new TabBarViewModel((IntPtr)123, new MockUserSettings(), new MockExplorerService(), @"C:\Original"))
+            {
+                TaskCompletionSource<TabListFile> slowRead = new TaskCompletionSource<TabListFile>();
+                Task<bool> older = vm.ImportTabFileAsync(slowRead.Task, null, null);
+                TabListFile newer = TabListFile.Parse("active=1\nC:\\First\nC:\\Selected");
+                Assert.IsTrue(await vm.ImportTabFileAsync(Task.FromResult(newer), null, null));
+                slowRead.SetResult(TabListFile.Parse("active=0\nC:\\Old"));
+                Assert.IsFalse(await older, "Only the latest import should request persistence.");
+                Assert.AreEqual(2, vm.Tabs.Count);
+                Assert.AreEqual(newer.Paths[0], vm.Tabs[0].Path);
+                Assert.AreEqual(newer.Paths[1], vm.ActiveTab.Path);
+                Assert.AreSame(vm.Tabs[1], vm.ActiveTab);
+            }
+        }
+
+        [TestMethod]
         public void OversizeImportNotifiesOnceAndImportsFirst255WithValidSelection()
         {
             foreach (int activeIndex in new[] { 1, 254, 299 })
@@ -425,6 +443,62 @@ namespace UnitTestProject
         }
 
         [TestMethod]
+        public async Task FileImportRetainsFirst255PathsAndReportsOverflowOnce()
+        {
+            string file = Path.GetTempFileName();
+            try
+            {
+                string[] paths = new string[10000];
+                for (int i = 0; i < paths.Length; i++) paths[i] = @"C:\Imported" + i;
+                paths[254] = paths[0];
+                TabListFile.Write(file, paths, paths.Length - 1);
+                TabListFile list = TabListFile.Read(file, TabBarViewModel.MaxTabCount);
+                CollectionAssert.AreEqual(System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Take(paths, 255)), list.Paths);
+                Assert.AreEqual((long)paths.Length, list.TotalPathCount);
+                using (TabBarViewModel vm = new TabBarViewModel((IntPtr)123, new MockUserSettings(), new MockExplorerService(), @"C:\Original"))
+                {
+                    int notices = 0;
+                    Assert.IsTrue(await vm.ImportTabFileAsync(Task.FromResult(list), null, null, () => notices++));
+                    Assert.AreEqual(1, notices);
+                    Assert.AreEqual(255, vm.Tabs.Count);
+                    Assert.AreSame(vm.Tabs[0], vm.ActiveTab);
+                }
+            }
+            finally { File.Delete(file); }
+        }
+
+        [TestMethod]
+        public async Task FileImportRejectsInvalidTailBeforeReplacingExistingTabs()
+        {
+            string file = Path.GetTempFileName();
+            try
+            {
+                string entries = string.Concat(System.Linq.Enumerable.Repeat("C:\\Valid\n", 255));
+                using (TabBarViewModel vm = new TabBarViewModel((IntPtr)123, new MockUserSettings(), new MockExplorerService(), @"C:\Original"))
+                {
+                    TabItemViewModel original = vm.ActiveTab;
+                    foreach (string text in new[] {
+                        "active=0\n" + entries + " \t\n",
+                        "active=0\n" + entries + "C:\\Valid\nbad\0entry\n",
+                        "active=256\n" + entries + "C:\\Valid\n" })
+                    {
+                        File.WriteAllText(file, text, new UTF8Encoding(false));
+                        try
+                        {
+                            await vm.ImportTabFileAsync(Task.Run(() => TabListFile.Read(file, TabBarViewModel.MaxTabCount)),
+                                null, null, () => Assert.Fail("Invalid input reported overflow."));
+                            Assert.Fail("Accepted an invalid file.");
+                        }
+                        catch (FormatException) { }
+                        Assert.AreEqual(1, vm.Tabs.Count);
+                        Assert.AreSame(original, vm.ActiveTab);
+                    }
+                }
+            }
+            finally { File.Delete(file); }
+        }
+
+        [TestMethod]
         public void StreamingImportPreservesLargeListsAndRejectsInvalidUtf8Tail()
         {
             string file = Path.GetTempFileName();
@@ -439,6 +513,8 @@ namespace UnitTestProject
                 using (FileStream stream = new FileStream(file, FileMode.Append))
                     stream.WriteByte(0xff);
                 try { TabListFile.Read(file); Assert.Fail("Accepted invalid UTF-8 tail."); }
+                catch (DecoderFallbackException) { }
+                try { TabListFile.Read(file, TabBarViewModel.MaxTabCount); Assert.Fail("Accepted invalid UTF-8 past the retention limit."); }
                 catch (DecoderFallbackException) { }
             }
             finally { File.Delete(file); }

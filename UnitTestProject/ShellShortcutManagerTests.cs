@@ -1,4 +1,5 @@
 ﻿using System;
+using System.IO;
 using KjTabBar.Models;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -7,6 +8,57 @@ namespace UnitTestProject
     [TestClass]
     public class ShellShortcutManagerTests
     {
+
+        [TestMethod]
+        public void ShortcutPlacementRetriesNameClaimedByAnotherOperation()
+        {
+            string root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))).FullName;
+            try
+            {
+                ShellShortcutManager manager = CreateManagerForBatchTests();
+                string candidate = Path.Combine(root, "same - ショートカット.lnk");
+                string first = Path.Combine(root, "first.lnk");
+                string second = Path.Combine(root, "second.lnk");
+                File.WriteAllText(first, "first");
+                File.WriteAllText(second, "second");
+                Assert.IsTrue(manager.TryPlaceShortcut(first, candidate, "same"));
+                Assert.IsTrue(manager.TryPlaceShortcut(second, candidate, "same"));
+                Assert.AreEqual("first", File.ReadAllText(candidate));
+                Assert.AreEqual("second", File.ReadAllText(Path.Combine(root, "same - ショートカット (2).lnk")));
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [TestMethod]
+        public void ShortcutBatchReportsMixedFailureAndKeepsSuccessfulLink()
+        {
+            string root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))).FullName;
+            try
+            {
+                ShellShortcutManager manager = CreateManagerForBatchTests();
+                string good = Path.Combine(root, "good");
+                string bad = Path.Combine(root, "bad");
+                Assert.AreEqual("ShortcutPartialFailure", manager.CreateShortcutsCore(new[] { bad, good }, root, IntPtr.Zero));
+                Assert.IsTrue(File.Exists(Path.Combine(root, "good - ショートカット.lnk")));
+                Assert.AreEqual("ShortcutCreateUnavailable", manager.CreateShortcutsCore(new[] { bad }, root, IntPtr.Zero));
+                Assert.IsNull(manager.CreateShortcutsCore(new[] { good }, root, IntPtr.Zero));
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        private static ShellShortcutManager CreateManagerForBatchTests()
+        {
+            return new ShellShortcutManager(Path.GetFileName, path => path,
+                path =>
+                {
+                    if (Path.GetFileName(path) == "bad") throw new IOException("Injected shortcut creation failure.");
+                    return null;
+                }, () => null, value =>
+                {
+                    if (value != null && System.Runtime.InteropServices.Marshal.IsComObject(value))
+                        System.Runtime.InteropServices.Marshal.ReleaseComObject(value);
+                }, (value, property) => null, (value, method, args) => null, "", "", "");
+        }
 
         [TestMethod]
         public void ShortcutFallback_ReservesNamesUntilPlacement()

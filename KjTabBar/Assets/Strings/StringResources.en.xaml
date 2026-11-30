@@ -42,6 +42,7 @@
     <system:String x:Key="TabListFileFilter">Text files (*.txt)|*.txt</system:String>
     <system:String x:Key="TabListImportLimitExceeded">The tab limit has been exceeded. Only the first {0} tabs will be imported.</system:String>
     <system:String x:Key="TabListTransferError">Unable to read or write the tab list. Check the file format and file permissions.</system:String>
+    <system:String x:Key="ShortcutPartialFailure">Some shortcuts could not be created.</system:String>
     <system:String x:Key="ShortcutCreateUnavailable">Could not create shortcuts.</system:String>
     <system:String x:Key="ShortcutPlacementFailed">Failed to place shortcuts.</system:String>
     <system:String x:Key="ShortcutCreateFailed">Failed to create shortcuts.</system:String>

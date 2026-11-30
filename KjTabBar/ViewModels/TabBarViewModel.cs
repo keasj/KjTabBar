@@ -39,6 +39,7 @@ namespace KjTabBar.ViewModels
         private TaskCompletionSource<bool> _availabilityCheckCompletion;
         private System.Threading.CancellationTokenSource _availabilityCheckCancellation;
         private long _tabClickVersion;
+        private long _importFileVersion;
         private int _selectionsInFlight;
         private bool _externalTabOperation;
         private Func<bool> _canApplyPreparedTabOperation;
@@ -856,13 +857,24 @@ namespace KjTabBar.ViewModels
             return false;
         }
 
+        internal async Task<bool> ImportTabFileAsync(Task<TabListFile> read, Func<string, Task<bool>> preparePath,
+            Action completePendingReveal, Action limitExceeded = null)
+        {
+            long version = ++_importFileVersion;
+            TabListFile list;
+            try { list = await read; }
+            catch (Exception) when (_isDisposed || version != _importFileVersion) { return false; }
+            if (_isDisposed || version != _importFileVersion) return false;
+            return await ImportTabsAsync(list, preparePath, completePendingReveal, limitExceeded);
+        }
+
         internal async Task<bool> ImportTabsAsync(TabListFile list, Func<string, Task<bool>> preparePath, Action completePendingReveal, Action limitExceeded = null)
         {
             if (list == null) throw new ArgumentNullException(nameof(list));
             if (!TryBeginExternalTabOperation()) return false;
             try
             {
-                if (list.Paths.Length > MaxTabCount) limitExceeded?.Invoke();
+                if (list.TotalPathCount > MaxTabCount) limitExceeded?.Invoke();
                 string sourcePath = await _explorerService.ReadPathAsync(_explorerHwnd);
                 if (_isDisposed) return false;
                 InvalidateSelection();
@@ -942,6 +954,7 @@ namespace KjTabBar.ViewModels
             }
 
             _persistedRestoreSourcePath = initialPath;
+            TabItemViewModel activeTab = null;
             bool isFirstValidTab = true;
             for (int i = 0; i < paths.Length; i++)
             {
@@ -961,18 +974,12 @@ namespace KjTabBar.ViewModels
                 string title = _explorerService.GetFolderName(p);
                 TabItemViewModel newTab = new TabItemViewModel(p, title, _explorerService);
                 _tabs.Add(newTab);
+                if (i == activeIndex && (string.IsNullOrEmpty(activePath) || PathEquals(p, activePath)))
+                    activeTab = newTab;
             }
 
             if (!isFirstValidTab)
             {
-                TabItemViewModel activeTab = null;
-                if (activeIndex.HasValue && activeIndex.Value >= 0 && activeIndex.Value < _tabs.Count)
-                {
-                    TabItemViewModel indexedTab = _tabs[activeIndex.Value];
-                    if (string.IsNullOrEmpty(activePath) || PathEquals(indexedTab.Path, activePath))
-                        activeTab = indexedTab;
-                }
-
                 if (activeTab == null && !string.IsNullOrEmpty(activePath))
                 {
                     activeTab = FindTabByPath(activePath);
@@ -1204,8 +1211,56 @@ namespace KjTabBar.ViewModels
                         _tabs.Contains(tab) && tab.PathChangeVersion == pathVersion);
                 return;
             }
-            await RunPreparedTabOperationAsync(path, () => SelectTabCoreAsync(tab),
-                () => _tabs.Contains(tab) && tab.PathChangeVersion == pathVersion, preparePath, completePendingReveal, true);
+            bool fromControlPanel = _activeTab != null && _explorerService.IsControlPanelPath(_activeTab.Path);
+            await RunPreparedTabOperationAsync(path, async () =>
+            {
+                await SelectTabCoreAsync(tab);
+                if (completePendingReveal != null && fromControlPanel && ExplorerHwnd != host &&
+                    !LastNavigationFailed && !_explorerService.IsControlPanelPath(path))
+                {
+                    await WaitForFolderBeforeRevealAsync(tab, path);
+                }
+            }, () => _tabs.Contains(tab) && tab.PathChangeVersion == pathVersion, preparePath, completePendingReveal, true);
+        }
+
+        private async Task WaitForFolderBeforeRevealAsync(TabItemViewModel tab, string path)
+        {
+            IntPtr host = ExplorerHwnd;
+            long version = _selectionVersion;
+            // Navigate can return while the parked Explorer is still displaying its old folder.
+            // Keep slow or unavailable folders on the existing navigation timeout/rollback path.
+            System.Diagnostics.Stopwatch timer = System.Diagnostics.Stopwatch.StartNew();
+            Task deadline = Task.Delay(750);
+            while (!_isDisposed && ExplorerHwnd == host && _selectionVersion == version && _activeTab == tab &&
+                _navigationTracker.NavigatingToPath != null && !deadline.IsCompleted)
+            {
+                try
+                {
+                    Task<string> read = _explorerService.ReadPathAsync(host);
+                    if (await Task.WhenAny(read, deadline) != read)
+                    {
+                        _ = read.ContinueWith(failed => AppLogger.LogError("TabBarViewModel",
+                            "Folder check failed after reveal.", failed.Exception), System.Threading.CancellationToken.None,
+                            TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                        break;
+                    }
+                    if (PathEquals(await read, path))
+                    {
+                        AppLogger.LogInfo("FolderReveal", "matched hwnd=" + host + " elapsedMs=" + timer.ElapsedMilliseconds);
+                        return;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.LogError("TabBarViewModel", "Could not check the folder before revealing Explorer.", ex);
+                    return;
+                }
+                await Task.WhenAny(Task.Delay(40), deadline);
+            }
+            AppLogger.LogInfo("FolderReveal", string.Format(
+                "wait ended hwnd={0} elapsedMs={1} pending={2} selectionCurrent={3}",
+                host, timer.ElapsedMilliseconds, _navigationTracker.NavigatingToPath != null,
+                !_isDisposed && ExplorerHwnd == host && _selectionVersion == version && _activeTab == tab));
         }
 
         internal Task InsertTabWithPathAsync(string path, int index, Func<string, Task<bool>> preparePath, Action completePendingReveal)

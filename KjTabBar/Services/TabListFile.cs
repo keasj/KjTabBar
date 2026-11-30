@@ -9,15 +9,16 @@ namespace KjTabBar.Services
     internal sealed class TabListFile
     {
         internal string[] Paths { get; private set; }
+        internal long TotalPathCount { get; private set; }
         internal int ActiveIndex { get; private set; }
 
         internal static TabListFile Parse(string text)
         {
             if (text == null) throw new ArgumentNullException(nameof(text));
-            using (StringReader reader = new StringReader(text)) return Parse(reader);
+            using (StringReader reader = new StringReader(text)) return Parse(reader, int.MaxValue);
         }
 
-        private static TabListFile Parse(TextReader reader)
+        private static TabListFile Parse(TextReader reader, int maxPaths)
         {
             string header = reader.ReadLine();
             int activeIndex;
@@ -25,19 +26,22 @@ namespace KjTabBar.Services
                 !int.TryParse(header.Substring(7), NumberStyles.None, CultureInfo.InvariantCulture, out activeIndex))
                 throw new FormatException("Invalid active index.");
             List<string> paths = new List<string>();
+            long totalPathCount = 0;
             string line;
             while ((line = reader.ReadLine()) != null)
             {
                 if (string.IsNullOrWhiteSpace(line) || line.IndexOf('\0') >= 0)
                     throw new FormatException("Invalid tab entry.");
-                paths.Add(line);
+                if (paths.Count < maxPaths) paths.Add(line);
+                totalPathCount++;
             }
-            if (activeIndex >= paths.Count) throw new FormatException("Active index is out of range.");
-            return new TabListFile { Paths = paths.ToArray(), ActiveIndex = activeIndex };
+            if (activeIndex >= totalPathCount) throw new FormatException("Active index is out of range.");
+            return new TabListFile { Paths = paths.ToArray(), ActiveIndex = activeIndex, TotalPathCount = totalPathCount };
         }
 
-        internal static TabListFile Read(string fileName)
+        internal static TabListFile Read(string fileName, int maxPaths = int.MaxValue)
         {
+            if (maxPaths < 1) throw new ArgumentOutOfRangeException(nameof(maxPaths));
             // Stream UTF-8 without retaining duplicate full-file byte and character buffers.
             // Disable automatic encoding detection so UTF-16/32 remain invalid inputs.
             using (FileStream stream = File.OpenRead(fileName))
@@ -45,7 +49,7 @@ namespace KjTabBar.Services
                 bool hasBom = stream.ReadByte() == 0xef && stream.ReadByte() == 0xbb && stream.ReadByte() == 0xbf;
                 stream.Position = hasBom ? 3 : 0;
                 using (StreamReader reader = new StreamReader(stream, new UTF8Encoding(false, true), false))
-                    return Parse(reader);
+                    return Parse(reader, maxPaths);
             }
         }
 

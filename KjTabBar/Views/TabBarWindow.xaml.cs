@@ -510,9 +510,9 @@ namespace KjTabBar.Views
                         Title = title, Filter = filter, DefaultExt = ".txt", Multiselect = false
                     };
                     if (dialog.ShowDialog(this) != true) return;
-                    TabListFile list = await Task.Run(() => TabListFile.Read(dialog.FileName));
+                    string fileName = dialog.FileName;
                     ExplorerHostSwitchCoordinator coordinator = ExplorerHostSwitchCoordinator;
-                    bool imported = await vm.ImportTabsAsync(list,
+                    bool imported = await vm.ImportTabFileAsync(Task.Run(() => TabListFile.Read(fileName, TabBarViewModel.MaxTabCount)),
                         coordinator != null ? new Func<string, Task<bool>>(path => coordinator.PrepareForPathAsync(vm, path, vm.IsPreparedTabOperationCurrent)) : null,
                         coordinator != null ? new Action(coordinator.CompletePendingReveal) : null,
                         () => MessageBox.Show(this,

@@ -124,22 +124,30 @@ namespace KjTabBar.Models
 
         public void CreateShortcuts(string[] sourcePaths, string destinationDirectory, IntPtr ownerHwnd)
         {
-            if (sourcePaths == null || sourcePaths.Length == 0 || string.IsNullOrEmpty(destinationDirectory)) return;
+            string error = CreateShortcutsCore(sourcePaths, destinationDirectory, ownerHwnd);
+            if (error != null) ShowOperationError(error);
+        }
+
+        internal string CreateShortcutsCore(string[] sourcePaths, string destinationDirectory, IntPtr ownerHwnd)
+        {
+            if (sourcePaths == null || sourcePaths.Length == 0 || string.IsNullOrEmpty(destinationDirectory)) return null;
 
             object shell = null;
             List<string> tempShortcutPaths = new List<string>();
             string tempDirectory = null;
             bool anyShortcutCreated = false;
+            bool creationFailed = false;
             try
             {
                 Type shellType = Type.GetTypeFromProgID("WScript.Shell");
                 if (shellType == null)
                 {
-                    ShowOperationError("ShortcutCreateUnavailable");
-                    return;
+                    return "ShortcutCreateUnavailable";
                 }
 
                 shell = Activator.CreateInstance(shellType);
+                tempDirectory = Path.Combine(Path.GetTempPath(), "KjTabBar", Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tempDirectory);
 
                 for (int i = 0; i < sourcePaths.Length; i++)
                 {
@@ -157,24 +165,14 @@ namespace KjTabBar.Models
                     }
 
                     string shortcutPath = BuildUniqueShortcutPath(destinationDirectory, fileName, tempDirectory);
-                    if (TryCreateShortcutFile(shellType, shell, sourcePath, shortcutPath))
-                    {
-                        anyShortcutCreated = true;
-                        continue;
-                    }
-
-                    if (string.IsNullOrEmpty(tempDirectory))
-                    {
-                        tempDirectory = Path.Combine(Path.GetTempPath(), "KjTabBar", Guid.NewGuid().ToString("N"));
-                        Directory.CreateDirectory(tempDirectory);
-                    }
-
                     string tempShortcutPath = Path.Combine(tempDirectory, Path.GetFileName(shortcutPath));
                     if (TryCreateShortcutFile(shellType, shell, sourcePath, tempShortcutPath))
                     {
-                        tempShortcutPaths.Add(tempShortcutPath);
+                        if (!TryPlaceShortcut(tempShortcutPath, shortcutPath, fileName))
+                            tempShortcutPaths.Add(tempShortcutPath);
                         anyShortcutCreated = true;
                     }
+                    else creationFailed = true;
                 }
 
                 if (tempShortcutPaths.Count > 0)
@@ -184,24 +182,22 @@ namespace KjTabBar.Models
                     shf.wFunc = NativeMethods.FO_MOVE;
                     shf.pFrom = string.Join("\0", tempShortcutPaths.ToArray()) + "\0\0";
                     shf.pTo = destinationDirectory + "\0\0";
-                    shf.fFlags = NativeMethods.FOF_ALLOWUNDO;
+                    shf.fFlags = NativeMethods.FOF_ALLOWUNDO | NativeMethods.FOF_RENAMEONCOLLISION;
                     int result = NativeMethods.SHFileOperation(ref shf);
                     if (result != 0 || shf.fAnyOperationsAborted)
                     {
                         AppLogger.LogInfo("ShellShortcutManager", "SHFileOperation failed while moving temporary shortcuts.");
-                        ShowOperationError("ShortcutPlacementFailed");
+                        return "ShortcutPlacementFailed";
                     }
                 }
 
-                if (!anyShortcutCreated)
-                {
-                    ShowOperationError("ShortcutCreateUnavailable");
-                }
+                if (!anyShortcutCreated) return "ShortcutCreateUnavailable";
+                return creationFailed ? "ShortcutPartialFailure" : null;
             }
             catch (Exception ex)
             {
                 AppLogger.LogError("ShellShortcutManager", "Failed to create shortcut file.", ex);
-                ShowOperationError("ShortcutCreateFailed");
+                return "ShortcutCreateFailed";
             }
             finally
             {
@@ -360,7 +356,7 @@ namespace KjTabBar.Models
             string shortcutPath = Path.Combine(destinationDirectory, shortcutName);
 
             int count = 2;
-            while (File.Exists(shortcutPath) ||
+            while (File.Exists(shortcutPath) || Directory.Exists(shortcutPath) ||
                 (!string.IsNullOrEmpty(tempDirectory) && File.Exists(Path.Combine(tempDirectory, shortcutName))))
             {
                 shortcutName = baseFileName + " - ショートカット (" + count + ").lnk";
@@ -369,6 +365,28 @@ namespace KjTabBar.Models
             }
 
             return shortcutPath;
+        }
+
+        internal bool TryPlaceShortcut(string stagedPath, string destinationPath, string baseFileName)
+        {
+            string directory = Path.GetDirectoryName(destinationPath);
+            while (true)
+            {
+                try
+                {
+                    File.Move(stagedPath, destinationPath);
+                    return true;
+                }
+                catch (IOException ex) when ((ex.HResult & 0xffff) == 80 || (ex.HResult & 0xffff) == 183)
+                {
+                    // Another operation claimed this name after the existence check.
+                    string nextPath = BuildUniqueShortcutPath(directory, baseFileName, Path.GetDirectoryName(stagedPath));
+                    if (string.Equals(destinationPath, nextPath, StringComparison.OrdinalIgnoreCase)) return false;
+                    destinationPath = nextPath;
+                }
+                catch (IOException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+            }
         }
 
         private bool TryCreateShortcutFile(Type shellType, object shell, string sourcePath, string shortcutPath)

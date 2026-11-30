@@ -170,7 +170,12 @@ namespace KjTabBar.Models
                         WriteTabFiles(paths, activeTabPath, activeTabIndex, history);
                         _lastSavedTabs = currentTabsString;
                     }
-                    catch (Exception ex) { AppLogger.LogError("TabPersistenceService", "Failed to save tabs.txt.", ex); }
+                    catch (Exception ex)
+                    {
+                        // The snapshot may already be committed even if a legacy mirror failed.
+                        _lastSavedTabs = null;
+                        AppLogger.LogError("TabPersistenceService", "Failed to save tabs.txt.", ex);
+                    }
                 };
                 if (background) _pendingSave = Task.Run(write);
                 else { write(); _pendingSave = Task.CompletedTask; }
@@ -255,8 +260,9 @@ namespace KjTabBar.Models
             {
                 for (int i = 0; i < paths.Count; i++)
                 {
-                    sb.Append(paths[i]);
-                    sb.Append("|");
+                    // Length-prefix each entry in the in-memory comparison key.
+                    string path = paths[i] ?? string.Empty;
+                    sb.Append(path.Length).Append(':').Append(path);
                 }
             }
 

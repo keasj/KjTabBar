@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Threading.Tasks;
 using KjTabBar.Helpers;
 using KjTabBar.Models;
 using KjTabBar.Services;
@@ -10,6 +11,87 @@ namespace UnitTestProject
     [TestClass]
     public class ExplorerHostSwitchCoordinatorTests
     {
+        private sealed class SlowRevealExplorer : MockExplorerService, IAsyncExplorerService
+        {
+            internal readonly TaskCompletionSource<string> PendingPath = new TaskCompletionSource<string>();
+            internal bool Navigated;
+
+            public Task<string> GetCurrentPathAsync(IntPtr hwnd)
+            {
+                return Navigated ? PendingPath.Task : Task.FromResult(@"C:\Work");
+            }
+
+            public Task<bool> NavigateAsync(IntPtr hwnd, string path)
+            {
+                Navigated = true;
+                return Task.FromResult(true);
+            }
+
+            public Task SelectItemsAsync(IntPtr hwnd, System.Collections.Generic.List<string> items)
+            {
+                return Task.CompletedTask;
+            }
+        }
+
+        [TestMethod]
+        public async Task SlowPathReadCannotHoldPreparedHostHidden()
+        {
+            SlowRevealExplorer explorer = new SlowRevealExplorer();
+            using (TabBarViewModel vm = new TabBarViewModel((IntPtr)100, new MockUserSettings(), explorer, explorer.AllControlPanelPath))
+            {
+                TabItemViewModel target = vm.GetOrAddObservedTab(@"C:\Other");
+                int reveals = 0;
+                Task selection = vm.SelectTabAsync(target, path =>
+                {
+                    vm.SetExplorerHwnd((IntPtr)200);
+                    return Task.FromResult(true);
+                }, () => reveals++);
+                try
+                {
+                    Assert.AreSame(selection, await Task.WhenAny(selection, Task.Delay(2000)),
+                        "Reveal must finish even while the path read is pending.");
+                    await selection;
+                    Assert.IsTrue(explorer.Navigated);
+                    Assert.AreEqual(1, reveals);
+                    Assert.IsFalse(vm.IsTabOperationPending);
+                    Assert.AreSame(target, vm.ActiveTab);
+                }
+                finally
+                {
+                    explorer.PendingPath.TrySetException(new TimeoutException("Late Shell read"));
+                    await selection;
+                }
+            }
+        }
+
+        [TestMethod]
+        public void SelectDifferentFolderAfterControlPanel_RevealsAfterExplorerReportsDestination()
+        {
+            const string targetPath = @"C:\Other";
+            MockExplorerService explorer = new MockExplorerService();
+            bool navigating = false;
+            int readsAfterNavigate = 0;
+            explorer.NavigateFunc = (hwnd, path) => { navigating = true; return true; };
+            explorer.GetCurrentPathFunc = hwnd =>
+            {
+                if (hwnd == (IntPtr)100) return explorer.AllControlPanelPath;
+                return navigating && ++readsAfterNavigate >= 2 ? targetPath : @"C:\Work";
+            };
+
+            using (TabBarViewModel vm = new TabBarViewModel((IntPtr)100, new MockUserSettings(), explorer, explorer.AllControlPanelPath))
+            {
+                TabItemViewModel target = new TabItemViewModel(targetPath, "Other", explorer);
+                vm.Tabs.Add(target);
+                int readsAtReveal = 0;
+                vm.SelectTabAsync(target, path =>
+                {
+                    vm.SetExplorerHwnd((IntPtr)200);
+                    return System.Threading.Tasks.Task.FromResult(true);
+                }, () => readsAtReveal = readsAfterNavigate).GetAwaiter().GetResult();
+                Assert.AreEqual(2, readsAtReveal);
+            }
+        }
+
         [TestMethod]
         public void Reveal_TransfersForegroundOnlyWhileSourceOrDestinationStillOwnsIt()
         {
@@ -21,12 +103,19 @@ namespace UnitTestProject
                 ExplorerWindowTrackingState tracking = new ExplorerWindowTrackingState();
                 tracking.RememberParkedExplorerOrigin((IntPtr)100, (IntPtr)200);
                 int shown = 0;
+                int hidden = 0;
                 int activated = 0;
                 ExplorerHostSwitchCoordinator coordinator = new ExplorerHostSwitchCoordinator(
                     explorer, tracking, (vm, hwnd) => { vm.SetExplorerHwnd(hwnd); return true; },
                     hwnd => shown++, delegate { }, delegate { }, hwnd => true,
                     () => new System.Collections.Generic.List<IntPtr> { (IntPtr)100, (IntPtr)200 },
                     explorer.GetCurrentPath, hwnd => (NativeMethods.RECT?)null, path => false, delegate { });
+                coordinator.HideExplorer = hwnd =>
+                {
+                    Assert.AreEqual((IntPtr)100, hwnd);
+                    Assert.AreEqual(1, shown, "Show the destination before hiding the source.");
+                    hidden++;
+                };
                 coordinator.GetForegroundWindow = () => (IntPtr)foreground;
                 coordinator.ActivateExplorer = hwnd => { Assert.AreEqual((IntPtr)200, hwnd); activated++; };
                 using (TabBarViewModel vm = new TabBarViewModel((IntPtr)100, new MockUserSettings(), explorer, explorer.PowerOptionsPath))
@@ -35,6 +124,7 @@ namespace UnitTestProject
                     coordinator.CompletePendingReveal();
                     coordinator.CompletePendingReveal();
                     Assert.AreEqual(1, shown);
+                    Assert.AreEqual(1, hidden);
                     Assert.AreEqual(foreground == 100 || foreground == 200 ? 1 : 0, activated);
                 }
             }

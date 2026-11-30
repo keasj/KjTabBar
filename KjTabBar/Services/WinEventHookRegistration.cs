@@ -15,7 +15,7 @@ namespace KjTabBar.Services
             _name = name;
         }
 
-        public void Register(uint eventMin, uint eventMax, NativeMethods.WinEventDelegate callback)
+        public bool TryRegister(uint eventMin, uint eventMax, NativeMethods.WinEventDelegate callback)
         {
             _callback = callback;
             _hook = NativeMethods.SetWinEventHook(
@@ -26,6 +26,7 @@ namespace KjTabBar.Services
                 0,
                 0,
                 NativeMethods.WINEVENT_OUTOFCONTEXT);
+            return _hook != IntPtr.Zero;
         }
 
         public void Dispose()

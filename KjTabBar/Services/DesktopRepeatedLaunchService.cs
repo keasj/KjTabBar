@@ -55,7 +55,8 @@ namespace KjTabBar.Services
             _explorer = explorer ?? throw new ArgumentNullException(nameof(explorer));
             _resolve = ResolveAsync;
             _hook = new WinEventHookRegistration("desktop-invoke");
-            _hook.Register(ObjectInvoked, ObjectInvoked, OnInvokeEvent);
+            if (!_hook.TryRegister(ObjectInvoked, ObjectInvoked, OnInvokeEvent))
+                AppLogger.LogError("DesktopRepeatedLaunchService", "Failed to register the desktop invocation hook.", null);
         }
 
         internal DesktopRepeatedLaunchService(Func<TabBarViewModel> findTarget,

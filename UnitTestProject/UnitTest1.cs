@@ -12,6 +12,17 @@ namespace UnitTestProject
     public class SecurityRegressionTests
     {
         [TestMethod]
+        public void SanitizeForLog_HidesApostrophesInsideDriveAndUncPaths()
+        {
+            foreach (string path in new[] { @"C:\Review\O'Brien\internal.txt", @"\\server\share\O'Brien\internal.txt" })
+            {
+                Assert.AreEqual("<path>", AppLogger.SanitizeForLog(path));
+                Assert.AreEqual("Failed for '<path>'. Retry later.",
+                    AppLogger.SanitizeForLog("Failed for '" + path + "'. Retry later."));
+            }
+        }
+
+        [TestMethod]
         public void SanitizeForLog_HidesDescendantsOfCurrentUserDirectories()
         {
             string[] roots = { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),

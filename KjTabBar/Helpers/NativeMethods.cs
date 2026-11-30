@@ -9,6 +9,9 @@ namespace KjTabBar.Helpers
         [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")]
         private static extern int DwmGetWindowCloaked(IntPtr hwnd, int attribute, out int cloaked, int size);
 
+        [DllImport("dwmapi.dll")]
+        internal static extern int DwmFlush();
+
         internal static bool IsBlockingDropWindow(IntPtr hwnd)
         {
             if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
@@ -309,6 +312,7 @@ namespace KjTabBar.Helpers
         public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_FRAMECHANGED = 0x0020;
+        internal const uint SWP_SHOWWINDOW = 0x0040;
         public const uint SWP_NOOWNERZORDER = 0x0200;
         public const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
@@ -435,6 +439,7 @@ namespace KjTabBar.Helpers
         public const uint FO_DELETE = 0x0003;
         public const uint FO_RENAME = 0x0004;
 
+        public const ushort FOF_RENAMEONCOLLISION = 0x0008;
         public const ushort FOF_ALLOWUNDO = 0x0040;
         public const ushort FOF_NOCONFIRMATION = 0x0010;
 
